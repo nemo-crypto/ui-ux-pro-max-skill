@@ -614,6 +614,11 @@ class DesignSystemGenerator:
             if negation:
                 mode = "light" if mode == "dark" else "dark"
             explicit_modes.add(mode)
+        for negation, shade in re.findall(
+                r"(不要|不用|避免|禁用|關閉|关闭)?\s*([深暗淺浅])色(?:模式|主[題题]|介面|界面)",
+                query):
+            is_dark = shade in "深暗"
+            explicit_modes.add("dark" if is_dark != bool(negation) else "light")
         explicit_mode = next(iter(explicit_modes)) if len(explicit_modes) == 1 else None
         color_mode = explicit_mode or reasoning.get("preferred_mode") or _resolve_color_mode(query, best_style)
         best_color = _select_palette_for_mode(color_results, color_mode, category)

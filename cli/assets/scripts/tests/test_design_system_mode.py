@@ -184,6 +184,22 @@ class TestEndToEndCoherence(unittest.TestCase):
                 self.assertEqual(result["color_mode"], "light")
                 self.assertFalse(_palette_is_dark({"Background": result["colors"]["background"]}))
 
+    def test_chinese_theme_requests(self):
+        generator = DesignSystemGenerator()
+        for query, mode in (
+            ("cinema mobile app，不要深色模式", "light"),
+            ("影院移动端，使用淺色主題", "light"),
+            ("链上稳定币付款页，使用深色主题", "dark"),
+            ("SaaS dashboard，不用浅色界面", "dark"),
+        ):
+            with self.subTest(query=query):
+                result = generator.generate(query)
+                self.assertEqual(result["color_mode"], mode)
+                self.assertEqual(
+                    _palette_is_dark({"Background": result["colors"]["background"]}),
+                    mode == "dark",
+                )
+
     def test_generator_exports_every_semantic_foreground_pair(self):
         colors = DesignSystemGenerator().generate("SaaS dashboard")["colors"]
         pairs = (
