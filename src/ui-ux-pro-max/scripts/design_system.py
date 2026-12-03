@@ -242,6 +242,30 @@ def _derive_dark_palette(palette: dict) -> dict:
     return derived
 
 
+def _derive_light_palette(palette: dict) -> dict:
+    """Preserve brand tokens while providing a light surface ramp."""
+    background = "#F8FAFC"
+    foreground = "#1E293B"
+    ring = next(
+        (candidate for candidate in (
+            palette.get("Ring"), palette.get("Accent"), palette.get("Primary"))
+         if (_contrast_ratio(candidate, background) or 0) >= 3),
+        "#2563EB",
+    )
+    return {
+        **palette,
+        "Background": background,
+        "Foreground": foreground,
+        "Card": "#FFFFFF",
+        "Card Foreground": foreground,
+        "Muted": "#E9EFF8",
+        "Muted Foreground": "#475569",
+        "Border": "#CBD5E1",
+        "Ring": ring,
+        "_mode_derivation": "derived-light",
+    }
+
+
 def _select_palette_for_mode(palettes: list, mode: str,
                              category: str = None) -> dict:
     """Pick the highest-ranked palette matching the resolved mode.
@@ -365,6 +389,47 @@ class DesignSystemGenerator:
             seen.add(style_id)
             style = self.style_lookup.get(parent_id.casefold(), {})
         return style
+
+    def _requested_style(self, query: str) -> dict:
+        """Honor a catalog style introduced by an explicit design cue."""
+        query = query.casefold()
+        cue = r"(?:\b(?:with|in|using)\s+(?:an?\s+)?|\bstyle\s*[:=]\s*|风格\s*[:：]\s*)"
+        matches = {}
+        for identity in self.style_lookup:
+            words = re.findall(r"\w+", identity)
+            if not words:
+                continue
+            phrase = r"[\W_]+".join(map(re.escape, words))
+            for match in re.finditer(cue + phrase + r"(?![\w-])", query):
+                start = match.start()
+                if start not in matches or match.end() > matches[start][0]:
+                    matches[start] = (match.end(), identity)
+        styles = {}
+        for _, identity in matches.values():
+            style = self._resolve_style(identity)
+            if style:
+                styles[style["Style ID"]] = style
+        return next(iter(styles.values())) if len(styles) == 1 else {}
+
+    def _search_product(self, query: str) -> dict:
+        result = search(query, "product", 1)
+        if result.get("results"):
+            return result
+
+        # Use exact catalog identities for common Chinese product terms.
+        categories = {
+            "Fintech/Crypto": ("稳定币", "链上", "加密货币", "金融科技"),
+            "E-commerce": ("电商", "网店"),
+            "Online Course/E-learning": ("在线课程", "在线教育"),
+            "Photography Studio": ("摄影工作室",),
+            "Fitness/Gym App": ("健身房", "健身应用"),
+            "Analytics Dashboard": ("数据看板", "运营看板", "财务看板"),
+            "Beauty/Spa/Wellness Service": ("美容院", "水疗", "美容预约"),
+        }
+        for category, terms in categories.items():
+            if any(term in query for term in terms):
+                return search(category, "product", 1)
+        return result
 
     def _multi_domain_search(self, query: str, category: str,
                              reasoning: dict, style_priority: list = None) -> dict:
@@ -510,7 +575,7 @@ class DesignSystemGenerator:
         density_info = _resolve_dial("density", density)
 
         # Step 1: First search product to get category
-        product_result = search(query, "product", 1)
+        product_result = self._search_product(query)
         product_results = product_result.get("results", [])
         category = "General"
         if product_results:
@@ -537,12 +602,25 @@ class DesignSystemGenerator:
         typography_results = self._extract_results(search_results.get("typography", {}))
         landing_results = self._extract_results(search_results.get("landing", {}))
 
-        best_style = self._select_best_match(style_results, effective_style_priority)
+        best_style = self._requested_style(query) or self._select_best_match(
+            style_results, effective_style_priority)
         # Resolve the mode from the style + query first, then pick a palette that
         # agrees with it. Ranking colors independently is what let a dark-primary
         # style ship with a light background.
-        color_mode = reasoning.get("preferred_mode") or _resolve_color_mode(query, best_style)
+        explicit_modes = set()
+        for negation, mode in re.findall(
+                r"\b(?:(no|not|without|avoid|disable)[\s-]+)?(light|dark)[\s-]+(?:mode|theme|ui)\b",
+                query.casefold()):
+            if negation:
+                mode = "light" if mode == "dark" else "dark"
+            explicit_modes.add(mode)
+        explicit_mode = next(iter(explicit_modes)) if len(explicit_modes) == 1 else None
+        color_mode = explicit_mode or reasoning.get("preferred_mode") or _resolve_color_mode(query, best_style)
         best_color = _select_palette_for_mode(color_results, color_mode, category)
+        if explicit_mode == "light" and _palette_is_dark(best_color):
+            best_color = _derive_light_palette(best_color)
+        if explicit_mode == "dark" and best_color and not _palette_is_dark(best_color):
+            best_color = _derive_dark_palette(best_color)
         best_typography = typography_results[0] if typography_results else {}
         best_landing = next(
             (row for row in landing_results
@@ -578,6 +656,7 @@ class DesignSystemGenerator:
             "lang": preview_lang,
             "direction": direction or preview_direction,
             "category": category,
+            "page_layout": _design_page_layout(query),
             "pattern": {
                 "name": best_landing.get("Pattern Name", reasoning.get("pattern", "Hero + Features + CTA")),
                 "sections": best_landing.get("Section Order", "Hero > Features > CTA"),
@@ -701,6 +780,7 @@ def format_ascii_box(design_system: dict) -> str:
     """Format design system as Unicode box with ANSI color swatches."""
     project = design_system.get("project_name", "PROJECT")
     pattern = design_system.get("pattern", {})
+    page_layout = design_system.get("page_layout") or {}
     style = design_system.get("style", {})
     colors = design_system.get("colors", {})
     typography = design_system.get("typography", {})
@@ -735,7 +815,7 @@ def format_ascii_box(design_system: dict) -> str:
             lines.append(line.ljust(BOX_WIDTH) + "│")
 
     # Build sections from pattern
-    sections = pattern.get("sections", "").split(" > ")
+    sections = (page_layout or pattern).get("sections", "").split(" > ")
     sections = [s.strip() for s in sections if s.strip()]
 
     # Build output lines
@@ -760,11 +840,16 @@ def format_ascii_box(design_system: dict) -> str:
 
     # Pattern section
     lines.append(section_header("PATTERN", BOX_WIDTH))
-    add_wrapped(f"Name: {pattern.get('name', '')}", "│  ")
-    if pattern.get('conversion'):
-        add_wrapped(f"Conversion: {pattern.get('conversion', '')}")
-    if pattern.get('cta_placement'):
-        add_wrapped(f"CTA: {pattern.get('cta_placement', '')}")
+    if page_layout:
+        add_wrapped(page_layout["type"], "│  ")
+        add_wrapped(page_layout["responsive"])
+        add_wrapped(page_layout["states"])
+    else:
+        add_wrapped(f"Name: {pattern.get('name', '')}", "│  ")
+        if pattern.get('conversion'):
+            add_wrapped(f"Conversion: {pattern.get('conversion', '')}")
+        if pattern.get('cta_placement'):
+            add_wrapped(f"CTA: {pattern.get('cta_placement', '')}")
     lines.append("│     Sections:".ljust(BOX_WIDTH) + "│")
     for i, section in enumerate(sections, 1):
         add_wrapped(f"{i}. {section}", "│       ")
@@ -849,10 +934,23 @@ def format_ascii_box(design_system: dict) -> str:
     return "\n".join(lines)
 
 
+def _format_page_layout_markdown(layout: dict) -> list:
+    return [
+        "### Page Layout",
+        "",
+        f"- **Page type:** {layout['type']}",
+        f"- **Section order:** {layout['sections']}",
+        f"- **Responsive layout:** {layout['responsive']}",
+        f"- **Interaction states:** {layout['states']}",
+        "",
+    ]
+
+
 def format_markdown(design_system: dict) -> str:
     """Format design system as markdown."""
     project = design_system.get("project_name", "PROJECT")
     pattern = design_system.get("pattern", {})
+    page_layout = design_system.get("page_layout") or {}
     style = design_system.get("style", {})
     colors = design_system.get("colors", {})
     typography = design_system.get("typography", {})
@@ -877,16 +975,19 @@ def format_markdown(design_system: dict) -> str:
         lines.append("")
 
     # Pattern section
-    lines.append("### Pattern")
-    lines.append(f"- **Name:** {pattern.get('name', '')}")
-    if pattern.get('conversion'):
-        lines.append(f"- **Conversion Focus:** {pattern.get('conversion', '')}")
-    if pattern.get('cta_placement'):
-        lines.append(f"- **CTA Placement:** {pattern.get('cta_placement', '')}")
-    if pattern.get('color_strategy'):
-        lines.append(f"- **Color Strategy:** {pattern.get('color_strategy', '')}")
-    lines.append(f"- **Sections:** {pattern.get('sections', '')}")
-    lines.append("")
+    if page_layout:
+        lines.extend(_format_page_layout_markdown(page_layout))
+    else:
+        lines.append("### Pattern")
+        lines.append(f"- **Name:** {pattern.get('name', '')}")
+        if pattern.get('conversion'):
+            lines.append(f"- **Conversion Focus:** {pattern.get('conversion', '')}")
+        if pattern.get('cta_placement'):
+            lines.append(f"- **CTA Placement:** {pattern.get('cta_placement', '')}")
+        if pattern.get('color_strategy'):
+            lines.append(f"- **Color Strategy:** {pattern.get('color_strategy', '')}")
+        lines.append(f"- **Sections:** {pattern.get('sections', '')}")
+        lines.append("")
 
     # Style section
     lines.append("### Style")
@@ -1054,8 +1155,8 @@ def build_design_tokens(design_system: dict) -> dict:
     derivation = (design_system.get("source_derivations") or {}).get("color_mode")
     project = design_system.get("project_name") or "PROJECT"
     description = f"Design tokens for {project} ({mode} mode)."
-    if derivation == "derived-dark":
-        description += " Surface colors were derived for dark mode from the product palette."
+    if derivation in {"derived-dark", "derived-light"}:
+        description += f" Surface colors were derived for {mode} mode from the product palette."
 
     color_group = {}
     semantic_color = {}
@@ -1349,6 +1450,7 @@ def format_master_md(design_system: dict, token_format: str = None) -> str:
     """Format design system as MASTER.md with hierarchical override logic."""
     project = design_system.get("project_name", "PROJECT")
     pattern = design_system.get("pattern", {})
+    page_layout = design_system.get("page_layout") or {}
     style = design_system.get("style", {})
     colors = design_system.get("colors", {})
     typography = design_system.get("typography", {})
@@ -1576,16 +1678,19 @@ def format_master_md(design_system: dict, token_format: str = None) -> str:
         lines.append("")
     
     # Layout Pattern
-    lines.append("### Page Pattern")
-    lines.append("")
-    lines.append(f"**Pattern Name:** {pattern.get('name', '')}")
-    lines.append("")
-    if pattern.get('conversion'):
-        lines.append(f"- **Conversion Strategy:** {pattern.get('conversion', '')}")
-    if pattern.get('cta_placement'):
-        lines.append(f"- **CTA Placement:** {pattern.get('cta_placement', '')}")
-    lines.append(f"- **Section Order:** {pattern.get('sections', '')}")
-    lines.append("")
+    if page_layout:
+        lines.extend(_format_page_layout_markdown(page_layout))
+    else:
+        lines.append("### Page Pattern")
+        lines.append("")
+        lines.append(f"**Pattern Name:** {pattern.get('name', '')}")
+        lines.append("")
+        if pattern.get('conversion'):
+            lines.append(f"- **Conversion Strategy:** {pattern.get('conversion', '')}")
+        if pattern.get('cta_placement'):
+            lines.append(f"- **CTA Placement:** {pattern.get('cta_placement', '')}")
+        lines.append(f"- **Section Order:** {pattern.get('sections', '')}")
+        lines.append("")
 
     # Motion section (GSAP skeleton, only if --motion dial was set)
     if motion_snippet:
@@ -1656,7 +1761,7 @@ def format_master_md(design_system: dict, token_format: str = None) -> str:
 
 
 def format_page_override_md(design_system: dict, page_name: str, page_query: str = None) -> str:
-    """Format a page-specific override file with intelligent AI-generated content."""
+    """Format a page-specific override file with page-specific guidance."""
     project = design_system.get("project_name", "PROJECT")
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     page_title = page_name.replace("-", " ").replace("_", " ").title()
@@ -1672,7 +1777,7 @@ def format_page_override_md(design_system: dict, page_name: str, page_query: str
     lines.append(f"> **Generated:** {timestamp}")
     lines.append(f"> **Page Type:** {page_overrides.get('page_type', 'General')}")
     lines.append("")
-    lines.append("> ⚠️ **IMPORTANT:** Rules in this file **override** the Master file (`design-system/MASTER.md`).")
+    lines.append("> ⚠️ **IMPORTANT:** Rules in this file **override** the Master file (`../MASTER.md`).")
     lines.append("> Only deviations from the Master are documented here. For all other rules, refer to the Master.")
     lines.append("")
     lines.append("---")
@@ -1764,145 +1869,149 @@ def format_page_override_md(design_system: dict, page_name: str, page_query: str
     return "\n".join(lines)
 
 
+PAGE_LAYOUTS = {
+    "Dashboard / Data View": (
+        ("operations dashboard", "dashboard", "admin console", "analytics dashboard"),
+        "Context and time range > Key metrics > Filters > Primary table or chart > Record detail",
+        "Put the time range and data freshness beside the metrics. On narrow screens, keep filters and the primary data view available, with record details opening separately.",
+        "Show loading, no data for the current filters, and failed refresh separately. Preserve filters and the last successful view during refresh.",
+    ),
+    "Checkout / Payment": (
+        ("checkout", "payment page", "payment link", "pay invoice", "cart"),
+        "Order or invoice summary > Payment details > Review total > Confirm > Receipt",
+        "Keep asset, network, recipient and final amount beside the confirmation action when applicable. On mobile, show the total before the button.",
+        "Keep input across recoverable errors. Distinguish submitted, pending, confirmed, and failed payments. Give pending payments a status view.",
+    ),
+    "Settings / Profile": (
+        ("settings", "preferences", "account profile", "profile settings"),
+        "Settings navigation > Related fields > Save feedback",
+        "Group related settings and keep destructive actions separate from routine changes.",
+        "Show unsaved changes and save errors. Confirm destructive changes and explain their effect.",
+    ),
+    "Authentication": (
+        ("sign in", "log in", "login", "signin", "sign up", "signup", "password reset", "authentication"),
+        "Account access form > Recovery path > Result",
+        "Use one focused form with a visible recovery route. Keep the form readable at narrow widths.",
+        "Support password managers, paste, and keyboard submission. Show actionable errors beside the fields.",
+    ),
+    "Pricing / Plans": (
+        ("pricing", "plan comparison", "subscription plans"),
+        "Plan choices > Comparable terms and limits > Selection > Billing details",
+        "Align the same features and billing units across plans. Keep plan selection usable on narrow screens.",
+        "When billing intervals switch, update price and interval together. Show what happens when a plan limit is reached.",
+    ),
+    "Blog / Article": (
+        ("blog", "article", "news story"),
+        "Title and metadata > Article body > Related material",
+        "Use a readable text column and preserve heading hierarchy.",
+        "Give media captions and reserve space for images as they load.",
+    ),
+    "Product Detail": (
+        ("product detail", "product page", "pdp", "item detail"),
+        "Product media > Essential details and price > Options > Purchase action",
+        "Keep the product image, price, and selected variant in the same visual group where relevant.",
+        "Show availability by variant and communicate changes to price and stock before purchase.",
+    ),
+    "Search Results": (
+        ("search results", "search page", "catalog", "results list"),
+        "Search input > Filters and active constraints > Results > Pagination",
+        "Preserve query and filters in the URL where appropriate. Keep controls available when results wrap or stack.",
+        "Distinguish initial, loading, no-results, and error states. Offer a clear way to remove a filter or retry.",
+    ),
+    "Empty State": (
+        ("empty state", "404", "not found page"),
+        "Current state > Cause if known > Recovery action",
+        "Show the destination or next action close to the status message.",
+        "Distinguish an empty collection from failed retrieval and filtered-out results.",
+    ),
+}
+LANDING_TERMS = ("landing", "homepage", "home page", "marketing page", "homepage hero")
+CHINESE_PAGE_TERMS = {
+    "运营看板": "Dashboard / Data View",
+    "数据看板": "Dashboard / Data View",
+    "财务看板": "Dashboard / Data View",
+    "付款页": "Checkout / Payment",
+    "结账页": "Checkout / Payment",
+    "设置页": "Settings / Profile",
+    "登录页": "Authentication",
+    "注册页": "Authentication",
+    "定价页": "Pricing / Plans",
+    "文章页": "Blog / Article",
+    "商品详情": "Product Detail",
+    "搜索结果": "Search Results",
+    "空状态": "Empty State",
+    "落地页": "Landing / Marketing",
+}
+CHINESE_PAGE_PATTERN = re.compile("|".join(CHINESE_PAGE_TERMS))
+# Match the whole term. For example, a dashboard query can contain metadata
+# without turning every mention of "data" into a dashboard.
+PAGE_TERM_PATTERN = re.compile(
+    r"(?<![\w])(" + "|".join(
+        re.escape(term) for term in sorted(
+            (*LANDING_TERMS, *(term for profile in PAGE_LAYOUTS.values() for term in profile[0])),
+            key=len, reverse=True
+        )
+    ) + r")(?![\w])"
+)
+PAGE_TYPE_BY_TERM = {
+    **{term: page_type for page_type, profile in PAGE_LAYOUTS.items() for term in profile[0]},
+    **dict.fromkeys(LANDING_TERMS, "Landing / Marketing"),
+}
+
+
+def _detect_page_type(context: str) -> str:
+    normalized = re.sub(r"[-_]+", " ", context.casefold())
+    match = PAGE_TERM_PATTERN.search(normalized)
+    chinese_match = CHINESE_PAGE_PATTERN.search(normalized)
+    if chinese_match and (not match or chinese_match.start() < match.start()):
+        return CHINESE_PAGE_TERMS[chinese_match[0]]
+    return PAGE_TYPE_BY_TERM[match[1]] if match else "General"
+
+
+def _design_page_layout(query: str) -> dict:
+    page_type = _detect_page_type(query)
+    if page_type not in PAGE_LAYOUTS:
+        return {}
+    _, sections, responsive, states = PAGE_LAYOUTS[page_type]
+    return {"type": page_type, "sections": sections, "responsive": responsive, "states": states}
+
+
 def _generate_intelligent_overrides(page_name: str, page_query: str, design_system: dict) -> dict:
-    """
-    Generate intelligent overrides based on page type using layered search.
-    
-    Uses the existing search infrastructure to find relevant style, UX, and layout
-    data instead of hardcoded page types.
-    """
-    from core import search
-    
-    page_lower = page_name.lower()
-    query_lower = (page_query or "").lower()
-    combined_context = f"{page_lower} {query_lower}"
-    
-    # Search across multiple domains for page-specific guidance
-    style_search = search(combined_context, "style", max_results=1)
-    ux_search = search(combined_context, "ux", max_results=3)
-    landing_search = search(combined_context, "landing", max_results=1)
-    
-    # Extract results from search response
-    style_results = style_search.get("results", [])
-    ux_results = ux_search.get("results", [])
-    landing_results = landing_search.get("results", [])
-    
-    # Detect page type from search results or context
-    page_type = _detect_page_type(combined_context, style_results)
-    
-    # Build overrides from search results
-    layout = {}
-    spacing = {}
-    typography = {}
-    colors = {}
-    components = []
-    unique_components = []
-    recommendations = []
-    
-    # Extract style-based overrides
-    if style_results:
-        style = style_results[0]
-        style_name = style.get("Style Category", "")
-        keywords = style.get("Keywords", "")
-        best_for = style.get("Best For", "")
-        effects = style.get("Effects & Animation", "")
-        
-        # Infer layout from style keywords
-        if any(kw in keywords.lower() for kw in ["data", "dense", "dashboard", "grid"]):
-            layout["Max Width"] = "1400px or full-width"
-            layout["Grid"] = "12-column grid for data flexibility"
-            spacing["Content Density"] = "High — optimize for information display"
-        elif any(kw in keywords.lower() for kw in ["minimal", "simple", "clean", "single"]):
-            layout["Max Width"] = "800px (narrow, focused)"
-            layout["Layout"] = "Single column, centered"
-            spacing["Content Density"] = "Low — focus on clarity"
-        else:
-            layout["Max Width"] = "1200px (standard)"
-            layout["Layout"] = "Full-width sections, centered content"
-        
-        if effects:
-            recommendations.append(f"Effects: {effects}")
-    
-    # Extract UX guidelines as recommendations
-    for ux in ux_results:
-        category = ux.get("Category", "")
-        do_text = ux.get("Do", "")
-        dont_text = ux.get("Don't", "")
-        if do_text:
-            recommendations.append(f"{category}: {do_text}")
-        if dont_text:
-            components.append(f"Avoid: {dont_text}")
-    
-    # Extract landing pattern info for section structure
-    if landing_results:
-        landing = landing_results[0]
-        sections = landing.get("Section Order", "")
-        cta_placement = landing.get("Primary CTA Placement", "")
-        color_strategy = landing.get("Color Strategy", "")
-        
-        if sections:
-            layout["Sections"] = sections
-        if cta_placement:
-            recommendations.append(f"CTA Placement: {cta_placement}")
-        if color_strategy:
-            colors["Strategy"] = color_strategy
-    
-    # Add page-type specific defaults if no search results
-    if not layout:
-        layout["Max Width"] = "1200px"
-        layout["Layout"] = "Responsive grid"
-    
-    if not recommendations:
-        recommendations = [
-            "Refer to MASTER.md for all design rules",
-            "Add specific overrides as needed for this page"
-        ]
-    
+    """Generate page guidance while preserving the master design system."""
+    page_type = _detect_page_type(page_name)
+    if page_type == "General":
+        page_type = _detect_page_type(page_query or "")
+    context = " ".join(filter(None, (page_name, page_query)))
+    layout, colors, recommendations, components = {}, {}, [], []
+    page_layout = _design_page_layout(page_name) or _design_page_layout(page_query or "")
+    if page_layout and page_layout["type"] == page_type:
+        layout = {"Sections": page_layout["sections"], "Responsive layout": page_layout["responsive"]}
+        recommendations.append(page_layout["states"])
+    elif page_type == "Landing / Marketing":
+        landing = search(context, "landing", max_results=1).get("results", [])
+        if landing:
+            pattern = landing[0]
+            layout["Sections"] = pattern["Section Order"]
+            if pattern.get("Primary CTA Placement"):
+                recommendations.append(f"Place the main action at {pattern['Primary CTA Placement']}.")
+            if pattern.get("Color Strategy"):
+                colors["Strategy"] = pattern["Color Strategy"]
+        elif design_system.get("pattern", {}).get("sections"):
+            layout["Sections"] = design_system["pattern"]["sections"]
+
+    for result in search(context, "ux", max_results=3).get("results", []):
+        if result.get("Do"):
+            recommendations.append(result["Do"])
+        avoid = result.get("Don't")
+        if avoid:
+            components.append(f"Avoid {avoid}")
     return {
         "page_type": page_type,
         "layout": layout,
-        "spacing": spacing,
-        "typography": typography,
         "colors": colors,
         "components": components,
-        "unique_components": unique_components,
-        "recommendations": recommendations
+        "recommendations": recommendations,
     }
-
-
-def _detect_page_type(context: str, style_results: list) -> str:
-    """Detect page type from context and search results."""
-    context_lower = context.lower()
-    
-    # Check for common page type patterns
-    page_patterns = [
-        (["dashboard", "admin", "analytics", "data", "metrics", "stats", "monitor", "overview"], "Dashboard / Data View"),
-        (["checkout", "payment", "cart", "purchase", "order", "billing"], "Checkout / Payment"),
-        (["settings", "profile", "account", "preferences", "config"], "Settings / Profile"),
-        (["landing", "marketing", "homepage", "hero", "home", "promo"], "Landing / Marketing"),
-        (["login", "signin", "signup", "register", "auth", "password"], "Authentication"),
-        (["pricing", "plans", "subscription", "tiers", "packages"], "Pricing / Plans"),
-        (["blog", "article", "post", "news", "content", "story"], "Blog / Article"),
-        (["product", "item", "detail", "pdp", "shop", "store"], "Product Detail"),
-        (["search", "results", "browse", "filter", "catalog", "list"], "Search Results"),
-        (["empty", "404", "error", "not found", "zero"], "Empty State"),
-    ]
-    
-    for keywords, page_type in page_patterns:
-        if any(kw in context_lower for kw in keywords):
-            return page_type
-    
-    # Fallback: try to infer from style results
-    if style_results:
-        style_name = style_results[0].get("Style Category", "").lower()
-        best_for = style_results[0].get("Best For", "").lower()
-        
-        if "dashboard" in best_for or "data" in best_for:
-            return "Dashboard / Data View"
-        elif "landing" in best_for or "marketing" in best_for:
-            return "Landing / Marketing"
-    
-    return "General"
 
 
 # ============ CLI SUPPORT ============

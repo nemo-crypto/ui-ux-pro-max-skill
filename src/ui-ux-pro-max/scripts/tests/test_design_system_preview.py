@@ -125,6 +125,19 @@ class TestPreviewStructure(unittest.TestCase):
         self.assertIn("system-ui", self.html)
 
 
+class TestPageLayoutPreview(unittest.TestCase):
+    def test_payment_layout_is_visible_above_palette(self):
+        system = generate_design_system("链上稳定币付款页", "Ledger")["design_system"]
+        html = format_preview_html(system)
+        self.assertLess(html.index("Checkout / Payment"), html.index('id="palette-heading"'))
+        self.assertIn("<li>Review total</li><li>Confirm</li><li>Receipt</li>", html)
+        self.assertIn("submitted, pending, confirmed, and failed", html)
+
+    def test_catalog_only_preview_omits_empty_layout(self):
+        system = generate_design_system("beauty spa wellness service", "Spa")["design_system"]
+        self.assertNotIn('id="page-layout-heading"', format_preview_html(system))
+
+
 class TestPreviewEscaping(unittest.TestCase):
     def test_hostile_project_name_is_escaped(self):
         ds = generate_design_system("kids education app", HOSTILE_NAME)["design_system"]

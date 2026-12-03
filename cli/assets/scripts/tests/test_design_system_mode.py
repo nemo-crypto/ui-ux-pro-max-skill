@@ -154,6 +154,36 @@ class TestEndToEndCoherence(unittest.TestCase):
             "dark-mode query returned a light background: {}".format(background),
         )
 
+    def test_explicit_style_wins_over_product_defaults(self):
+        generator = DesignSystemGenerator()
+        for query, expected in (
+            ("SaaS dashboard with Soft UI Evolution", "soft-ui-evolution"),
+            ("studio portfolio in Brutalism", "brutalism"),
+            ("analytics dashboard 风格：Brutalism", "brutalism"),
+        ):
+            with self.subTest(query=query):
+                ds = generator.generate(query)
+                self.assertEqual(ds["style"]["id"], expected)
+                self.assertFalse(ds["reasoning_default"])
+
+    def test_explicit_light_theme_wins_over_dark_style_defaults(self):
+        ds = DesignSystemGenerator().generate(
+            "cinema mobile app with light theme")
+        self.assertEqual(ds["color_mode"], "light")
+        self.assertFalse(_palette_is_dark({"Background": ds["colors"]["background"]}))
+
+    def test_negated_dark_mode_uses_light_colors(self):
+        generator = DesignSystemGenerator()
+        for query in (
+            "checkout payment page, no dark mode",
+            "SaaS dashboard without dark mode",
+            "cinema mobile app light theme, no dark mode",
+        ):
+            with self.subTest(query=query):
+                result = generator.generate(query)
+                self.assertEqual(result["color_mode"], "light")
+                self.assertFalse(_palette_is_dark({"Background": result["colors"]["background"]}))
+
     def test_generator_exports_every_semantic_foreground_pair(self):
         colors = DesignSystemGenerator().generate("SaaS dashboard")["colors"]
         pairs = (
