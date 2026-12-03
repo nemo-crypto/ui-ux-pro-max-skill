@@ -607,8 +607,13 @@ class DesignSystemGenerator:
         # Resolve the mode from the style + query first, then pick a palette that
         # agrees with it. Ranking colors independently is what let a dark-primary
         # style ship with a light background.
-        explicit_modes = set(re.findall(r"\b(light|dark)[\s-]+(?:mode|theme|ui)\b",
-                                        query.casefold()))
+        explicit_modes = set()
+        for negation, mode in re.findall(
+                r"\b(?:(no|not|without|avoid|disable)[\s-]+)?(light|dark)[\s-]+(?:mode|theme|ui)\b",
+                query.casefold()):
+            if negation:
+                mode = "light" if mode == "dark" else "dark"
+            explicit_modes.add(mode)
         explicit_mode = next(iter(explicit_modes)) if len(explicit_modes) == 1 else None
         color_mode = explicit_mode or reasoning.get("preferred_mode") or _resolve_color_mode(query, best_style)
         best_color = _select_palette_for_mode(color_results, color_mode, category)

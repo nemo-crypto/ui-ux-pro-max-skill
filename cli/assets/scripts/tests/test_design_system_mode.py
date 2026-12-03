@@ -172,6 +172,18 @@ class TestEndToEndCoherence(unittest.TestCase):
         self.assertEqual(ds["color_mode"], "light")
         self.assertFalse(_palette_is_dark({"Background": ds["colors"]["background"]}))
 
+    def test_negated_dark_mode_uses_light_colors(self):
+        generator = DesignSystemGenerator()
+        for query in (
+            "checkout payment page, no dark mode",
+            "SaaS dashboard without dark mode",
+            "cinema mobile app light theme, no dark mode",
+        ):
+            with self.subTest(query=query):
+                result = generator.generate(query)
+                self.assertEqual(result["color_mode"], "light")
+                self.assertFalse(_palette_is_dark({"Background": result["colors"]["background"]}))
+
     def test_generator_exports_every_semantic_foreground_pair(self):
         colors = DesignSystemGenerator().generate("SaaS dashboard")["colors"]
         pairs = (
