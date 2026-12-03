@@ -337,6 +337,56 @@ class TestPersistence(unittest.TestCase):
             self.assertTrue(expected.exists())
 
 
+class TestPageGuidance(unittest.TestCase):
+    def test_payment_overrides_follow_the_named_screen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = generate_design_system(
+                "operations dashboard", "Ledger", persist=True,
+                page="mobile-payment-page", output_dir=tmp,
+            )
+            page = Path(result["persistence"]["master_file"]).parent / "pages/mobile-payment-page.md"
+            content = page.read_text(encoding="utf-8")
+            self.assertIn("Review total > Confirm > Receipt", content)
+            self.assertIn("submitted, pending, confirmed, and failed payments", content)
+            self.assertNotIn("CTA Placement", content)
+
+    def test_application_layout_reaches_all_design_system_outputs(self):
+        from design_system import format_ascii_box, format_markdown, format_master_md
+
+        for query, expected in (
+            ("fintech checkout", "Checkout / Payment"),
+            ("后台财务看板", "Dashboard / Data View"),
+            ("移动端付款页", "Checkout / Payment"),
+            ("accessible sign-in", "Authentication"),
+            ("mobile search results", "Search Results"),
+        ):
+            with self.subTest(query=query):
+                design_system = DesignSystemGenerator().generate(query)
+                self.assertEqual(design_system["page_layout"]["type"], expected)
+                for formatter in (format_ascii_box, format_markdown, format_master_md):
+                    output = formatter(design_system)
+                    self.assertIn(expected, output)
+                    self.assertNotIn("CTA Placement", output)
+
+    def test_chinese_product_briefs_choose_catalog_categories(self):
+        for query, expected in (
+            ("链上稳定币付款页", "Fintech/Crypto"),
+            ("宠物电商商品详情", "E-commerce"),
+            ("在线课程注册页", "Online Course/E-learning"),
+            ("摄影工作室落地页", "Photography Studio"),
+            ("移动端财务看板", "Analytics Dashboard"),
+        ):
+            with self.subTest(query=query):
+                system = DesignSystemGenerator().generate(query)
+                self.assertEqual(system["category"], expected)
+                self.assertEqual(system["source_identities"]["reasoning"], expected)
+
+    def test_landing_preserves_its_catalog_pattern(self):
+        design_system = DesignSystemGenerator().generate("landing page for a fitness app")
+        self.assertFalse(design_system["page_layout"])
+        self.assertTrue(design_system["pattern"]["sections"])
+
+
 class TestReasoningMatch(unittest.TestCase):
     def test_known_category_matches_exactly(self):
         gen = DesignSystemGenerator()

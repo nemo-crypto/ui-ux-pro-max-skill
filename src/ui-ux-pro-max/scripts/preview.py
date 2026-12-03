@@ -217,6 +217,22 @@ def format_preview_html(design_system: dict) -> str:
     swatches_html = "".join(swatches)
     anti_html = "".join(anti_items)
 
+    layout = design_system.get("page_layout") or {}
+    layout_html = ""
+    if layout.get("sections"):
+        steps = "".join(
+            f"<li>{_text(step.strip())}</li>"
+            for step in layout["sections"].split(" > ") if step.strip()
+        )
+        layout_html = f"""
+    <section class="page-layout" aria-labelledby="page-layout-heading">
+      <h2 id="page-layout-heading">{_text(layout.get("type") or "Page layout")}</h2>
+      <ol>{steps}</ol>
+      <p>{_text(layout.get("responsive") or "")}</p>
+      <p>{_text(layout.get("states") or "")}</p>
+    </section>
+"""
+
     return f"""<!DOCTYPE html>
 <html lang="{escape(html_lang)}"{html_dir}>
 <head>
@@ -280,13 +296,22 @@ def format_preview_html(design_system: dict) -> str:
       border-radius: 12px;
       padding: 1.5rem;
     }}
+    .page-layout {{
+      border-inline-start: 4px solid {primary};
+      overflow-wrap: anywhere;
+    }}
+    .page-layout ol {{
+      display: grid;
+      gap: 0.5rem;
+      padding-inline-start: 1.5rem;
+    }}
     .swatches {{
       list-style: none;
       margin: 1rem 0 0;
       padding: 0;
       display: grid;
       gap: 0.75rem;
-      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
     }}
     .swatch {{
       display: flex;
@@ -300,6 +325,7 @@ def format_preview_html(design_system: dict) -> str:
       border: 1px solid {border};
       flex-shrink: 0;
     }}
+    .swatch-meta {{ min-width: 0; overflow-wrap: anywhere; }}
     .swatch-meta p {{ margin: 0; font-size: 0.9rem; }}
     .swatch-role {{ font-weight: 600; }}
     .swatch-contrast {{ color: {muted_fg}; }}
@@ -410,7 +436,7 @@ def format_preview_html(design_system: dict) -> str:
     <h1>{_text(project)}</h1>
     <p>{_text(style.get("name") or "Unspecified style")}{_text(" · " + category if category else "")}</p>
   </header>
-  <main>
+  <main>{layout_html}
     <section aria-labelledby="palette-heading">
       <h2 id="palette-heading">Palette</h2>
       {notes_html}
