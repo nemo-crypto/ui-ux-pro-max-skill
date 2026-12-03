@@ -214,6 +214,20 @@ class TestEndToEndCoherence(unittest.TestCase):
                     mode == "dark",
                 )
 
+    def test_latest_conflicting_theme_request_wins_across_languages(self):
+        generator = DesignSystemGenerator()
+        for query, mode in (
+            ("payment page, light theme, 使用深色主题", "dark"),
+            ("payment page, 使用深色主题, light theme", "light"),
+        ):
+            with self.subTest(query=query):
+                result = generator.generate(query)
+                self.assertEqual(result["color_mode"], mode)
+                self.assertEqual(
+                    _palette_is_dark({"Background": result["colors"]["background"]}),
+                    mode == "dark",
+                )
+
     def test_generator_exports_every_semantic_foreground_pair(self):
         colors = DesignSystemGenerator().generate("SaaS dashboard")["colors"]
         pairs = (
